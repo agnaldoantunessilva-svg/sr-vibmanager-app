@@ -281,6 +281,7 @@ h2{color:var(--sr-azul-escuro);margin-bottom:15px;font-size:20px;}
         <option value="Diretor">Diretor</option>
         <option value="Analista">Analista</option>
         <option value="Analista de Preditiva">Analista de Preditiva</option>
+        <option value="Analista de Vibração">Analista de Vibração</option>
     </select>
 </div>
 <button type="submit" class="btn">Cadastrar</button>
@@ -308,6 +309,7 @@ h2{color:var(--sr-azul-escuro);margin-bottom:15px;font-size:20px;}
                 <option value="Diretor">Diretor</option>
                 <option value="Analista">Analista</option>
                 <option value="Analista de Preditiva">Analista de Preditiva</option>
+                <option value="Analista de Vibração">Analista de Vibração</option>
             </select>
         </div>
         <button type="submit" class="btn">Salvar Alterações</button>
@@ -357,6 +359,33 @@ const API_URL="https://sr-vibmanager-api.onrender.com";
 let idOrdemAtual = null;
 let criticidadeAtual = "";
 
+// ===== EQUIPE FIXA =====
+const EQUIPE_FIXA = [
+    { id: 9001, nome: "Willian",  funcao: "Mecânico",               matricula: "0002" },
+    { id: 9002, nome: "Ricardo",  funcao: "Programador",            matricula: "0001" },
+    { id: 9003, nome: "Agnaldo",  funcao: "Analista de Vibração",   matricula: "4770" },
+    { id: 9004, nome: "Rebelo",   funcao: "Eletrônico",             matricula: "0003" },
+    { id: 9005, nome: "Bruno",    funcao: "Supervisor",             matricula: "0101" },
+    { id: 9006, nome: "Fabio",    funcao: "Coordenador",            matricula: "0102" }
+];
+
+// Retorna a equipe: tenta API; se falhar ou vier vazia, usa EQUIPE_FIXA.
+async function obterEquipe() {
+    try {
+        const res = await fetch(`${API_URL}/equipe`);
+        if (!res.ok) throw new Error('API indisponível');
+        const dados = await res.json();
+        if (Array.isArray(dados) && dados.length > 0) {
+            const matriculasApi = new Set(dados.map(d => String(d.matricula)));
+            const fixosFaltantes = EQUIPE_FIXA.filter(f => !matriculasApi.has(String(f.matricula)));
+            return [...dados, ...fixosFaltantes];
+        }
+    } catch (e) {
+        console.warn('Usando equipe fixa (API indisponível):', e.message);
+    }
+    return [...EQUIPE_FIXA];
+}
+
 window.onload=function(){
 const nome=localStorage.getItem('usuario_nome');
 const perfil=localStorage.getItem('usuario_perfil');
@@ -374,7 +403,7 @@ if(nome){
         document.getElementById('menu-pcm').style.display='block';
     } else if(perfil==='coordenador de pcm'){
         document.getElementById('menu-coordenador').style.display='block';
-    } else if(perfil==='analista de preditiva' || perfil==='analista'){
+    } else if(perfil==='analista de preditiva' || perfil==='analista' || perfil==='analista de vibração'){
         document.getElementById('menu-analista').style.display='block';
     } else {
         document.getElementById('menu-mecanico').style.display='block';
@@ -429,9 +458,19 @@ function abrirCriarOrdemManual(){
     mudarTela('tela-boas-vindas','tela-ordem-manual');
     const selectSolic = document.getElementById('man-solicitante');
     const selectExec = document.getElementById('man-executante');
-    selectSolic.innerHTML = '<option value="">Carregando...</option>';
-    selectExec.innerHTML = '<option value="">Carregando...</option>';
-    fetch(`${API_URL}/equipe`).then(res=>res.json()).then(equipe=>{
+
+    // Preenchimento imediato com equipe fixa
+    selectSolic.innerHTML = '<option value="">Selecione...</option>';
+    selectExec.innerHTML = '<option value="">Selecione...</option>';
+    EQUIPE_FIXA.forEach(p=>{
+        if(p.funcao.toLowerCase().includes('programador')) {
+            selectSolic.innerHTML += `<option value="${p.nome}">${p.nome}</option>`;
+        }
+        selectExec.innerHTML += `<option value="${p.nome}">${p.nome} (${p.funcao})</option>`;
+    });
+
+    // Depois atualiza com dados da API (mesclados)
+    obterEquipe().then(equipe=>{
         selectSolic.innerHTML = '<option value="">Selecione...</option>';
         selectExec.innerHTML = '<option value="">Selecione...</option>';
         equipe.forEach(p=>{
@@ -677,7 +716,7 @@ carregarEquipeNosSelects();
 mudarTela('tela-pcm-tags','tela-programar');
 }
 function carregarEquipeNosSelects(){
-fetch(`${API_URL}/equipe`).then(res=>res.json()).then(equipe=>{
+obterEquipe().then(equipe=>{
 const selectExec=document.getElementById('pcm-exec');
 const selectApoio=document.getElementById('pcm-apoio');
 selectExec.innerHTML='<option value="">Selecione...</option>';
@@ -708,10 +747,12 @@ carregarEquipe();
 function carregarEquipe(){
 const lista=document.getElementById('lista-equipe');
 lista.innerHTML='<p>Carregando...</p>';
-fetch(`${API_URL}/equipe`).then(res=>res.json()).then(equipe=>{
+obterEquipe().then(equipe=>{
 lista.innerHTML='';
 equipe.forEach(p=>{
-lista.innerHTML+=`<div class="ordem-card"><strong>${p.nome}</strong> - ${p.funcao}<br><small>Matrícula: ${p.matricula}</small><br><button class="btn-edit" onclick="abrirEdicaoEquipe(${p.id}, '${p.nome}', '${p.funcao}', '${p.matricula}')">Editar</button></div>`;
+const fixo = EQUIPE_FIXA.some(f => String(f.matricula) === String(p.matricula));
+const tagFixo = fixo ? ' <small style="color:#F26A21;">(fixo)</small>' : '';
+lista.innerHTML+=`<div class="ordem-card"><strong>${p.nome}</strong> - ${p.funcao}${tagFixo}<br><small>Matrícula: ${p.matricula}</small><br><button class="btn-edit" onclick="abrirEdicaoEquipe(${p.id}, '${p.nome}', '${p.funcao}', '${p.matricula}')">Editar</button></div>`;
 });
 });
 }
@@ -727,6 +768,11 @@ else{alert('Erro: '+data.erro);}
 });
 }
 function abrirEdicaoEquipe(id, nome, funcao, matricula){
+    // Bloqueia edição de membros fixos (IDs >= 9001)
+    if (id >= 9001) {
+        alert('Este membro faz parte da equipe fixa do app e não pode ser editado aqui.\nEdite diretamente no código (const EQUIPE_FIXA).');
+        return;
+    }
     document.getElementById('edit-id').value = id;
     document.getElementById('edit-nome').value = nome;
     document.getElementById('edit-funcao').value = funcao;
