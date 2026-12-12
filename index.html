@@ -286,7 +286,11 @@ h2{color:var(--sr-azul-escuro);margin-bottom:15px;font-size:20px;}
 </div>
 <button type="submit" class="btn">Cadastrar</button>
 </form>
-<h3>Equipe Cadastrada:</h3><div id="lista-equipe"></div>
+<h3>Equipe Cadastrada:</h3>
+<div style="margin-bottom:15px;">
+    <button class="btn btn-secundario" style="font-size:14px;padding:10px;" onclick="recarregarEquipeArquivo()">🔄 Recarregar equipe.xls</button>
+</div>
+<div id="lista-equipe"></div>
 </div>
 <div id="tela-editar-equipe" class="tela">
     <button class="btn btn-voltar" onclick="mudarTela('tela-editar-equipe','tela-cadastro-equipe')">← Cancelar</button>
@@ -359,34 +363,177 @@ const API_URL="https://sr-vibmanager-api.onrender.com";
 let idOrdemAtual = null;
 let criticidadeAtual = "";
 
-// ===== EQUIPE FIXA =====
-const EQUIPE_FIXA = [
-    { id: 9001, nome: "Willian",  funcao: "Mecânico",               matricula: "0002" },
-    { id: 9002, nome: "Ricardo",  funcao: "Programador",            matricula: "0001" },
-    { id: 9003, nome: "Agnaldo",  funcao: "Analista de Vibração",   matricula: "4770" },
-    { id: 9004, nome: "Rebelo",   funcao: "Eletrônico",             matricula: "0003" },
-    { id: 9005, nome: "Bruno",    funcao: "Supervisor",             matricula: "0101" },
-    { id: 9006, nome: "Fabio",    funcao: "Coordenador",            matricula: "0102" }
-];
+// ===== IMPORTAÇÃO AUTOMÁTICA DE EQUIPE (equipe.xls / equipe.csv) =====
+let EQUIPE_CACHE = [];
+let equipeCarregada = false;
 
-// Retorna a equipe: tenta API; se falhar ou vier vazia, usa EQUIPE_FIXA.
+// Parser CSV simples (separador ; ou , e aspas opcionais)
+function parseCSV(texto) {
+    const linhas = texto.split(/\r?\n/).filter(l => l.trim() !== '');
+    if (linhas.length === 0) return [];
+    const sep = linhas[0].includes(';') ? ';' : ',';
+    const resultado = [];
+    for (let i = 0; i < linhas.length; i++) {
+        const cols = linhas[i].split(sep).map(c => c.replace(/^"|"$/g, '').trim());
+        if (i === 0 && isNaN(cols[0]) && !/^\d+$/.test(cols[0])) continue;
+        if (cols.length < 3) continue;
+        if (!cols[1]) continue;
+        resultado.push({
+            id: 9000 + resultado.length + 1,
+            matricula: String(cols[0]).padStart(4, '0'),
+            nome: cols[1],
+            funcao: cols[2]
+        });
+    }
+    return resultado;
+}
+
+// Parser XLS binário (BIFF8) — extrai SST + LABELSST + NUMBER
+function parseXLS(arrayBuffer) {
+    const data = new Uint8Array(arrayBuffer);
+    const view = new DataView(arrayBuffer);
+    let pos = 0;
+    const sstStrings = [];
+    const cellRefs = [];
+
+    while (pos + 4 <= data.length) {
+        const tipo = view.getUint16(pos, true);
+        const tam = view.getUint16(pos + 2, true);
+        const inicio = pos + 4;
+        if (inicio + tam > data.length) break;
+
+        // SST — Shared String Table
+        if (tipo === 0x00FC) {
+            let p = inicio;
+            p += 4; // total
+            const unique = view.getUint32(p, true); p += 4;
+            for (let i = 0; i < unique && p < inicio + tam; i++) {
+                const cch = view.getUint16(p, true); p += 2;
+                const flags = data[p]; p += 1;
+                const highByte = (flags & 0x01) !== 0;
+                let str = '';
+                if (highByte) {
+                    for (let j = 0; j < cch; j++) { str += String.fromCharCode(view.getUint16(p, true)); p += 2; }
+                } else {
+                    for (let j = 0; j < cch; j++) { str += String.fromCharCode(data[p]); p += 1; }
+                }
+                if (flags & 0x08) { p += 2; }
+                if (flags & 0x04) { const rt = view.getUint16(p, true); p += 2 + rt * 4; }
+                sstStrings.push(str);
+            }
+        }
+
+        // LABELSST — célula de texto
+        if (tipo === 0x00FD) {
+            const row = view.getUint16(inicio, true);
+            const col = view.getUint16(inicio + 2, true);
+            const sstIdx = view.getUint32(inicio + 6, true);
+            cellRefs.push({ row, col, sstIdx });
+        }
+
+        // NUMBER — célula numérica
+        if (tipo === 0x0203) {
+            const row = view.getUint16(inicio, true);
+            const col = view.getUint16(inicio + 2, true);
+            const num = view.getFloat64(inicio + 6, true);
+            cellRefs.push({ row, col, num });
+        }
+
+        pos = inicio + tam;
+    }
+
+    const porLinha = {};
+    cellRefs.forEach(c => {
+        if (!porLinha[c.row]) porLinha[c.row] = {};
+        if (c.sstIdx !== undefined) porLinha[c.row][c.col] = sstStrings[c.sstIdx] || '';
+        else if (c.num !== undefined) porLinha[c.row][c.col] = c.num;
+    });
+
+    const resultado = [];
+    const linhas = Object.keys(porLinha).map(Number).sort((a, b) => a - b);
+    linhas.forEach((row, idx) => {
+        const cols = porLinha[row];
+        const mat = cols[0] !== undefined ? String(cols[0]).replace(/\.0$/, '').padStart(4, '0') : '';
+        const nome = cols[1] !== undefined ? String(cols[1]).trim() : '';
+        const cargo = cols[2] !== undefined ? String(cols[2]).trim() : '';
+        if (!nome) return;
+        if (idx === 0 && isNaN(mat.replace(/^0+/, '')) && !/^\d+$/.test(mat)) return;
+        resultado.push({
+            id: 9000 + resultado.length + 1,
+            matricula: mat,
+            nome: nome,
+            funcao: cargo
+        });
+    });
+    return resultado;
+}
+
+// Carrega equipe do arquivo equipe.csv / equipe.xls
+async function carregarEquipeDoArquivo() {
+    if (equipeCarregada && EQUIPE_CACHE.length > 0) return EQUIPE_CACHE;
+
+    const candidatos = ['equipe.csv', 'equipe.xls'];
+
+    for (const arquivo of candidatos) {
+        try {
+            const res = await fetch(arquivo, { cache: 'no-store' });
+            if (!res.ok) continue;
+            const buf = await res.arrayBuffer();
+
+            let equipe = [];
+            if (arquivo.endsWith('.csv')) {
+                equipe = parseCSV(new TextDecoder('utf-8').decode(buf));
+            } else if (arquivo.endsWith('.xls')) {
+                equipe = parseXLS(buf);
+            }
+
+            if (equipe.length > 0) {
+                EQUIPE_CACHE = equipe;
+                equipeCarregada = true;
+                console.log(`Equipe carregada de ${arquivo}: ${equipe.length} membros`);
+                return EQUIPE_CACHE;
+            }
+        } catch (e) {
+            console.warn(`Falha ao ler ${arquivo}:`, e.message);
+        }
+    }
+
+    console.error('Não foi possível carregar equipe.csv/equipe.xls. Verifique se o arquivo está na raiz do site.');
+    return [];
+}
+
+// Recarrega forçando nova leitura do arquivo
+function recarregarEquipeArquivo(){
+    equipeCarregada = false;
+    EQUIPE_CACHE = [];
+    alert('Recarregando equipe do arquivo...');
+    carregarEquipeDoArquivo().then(eq=>{
+        carregarEquipe();
+        alert(`Equipe recarregada: ${eq.length} membros.`);
+    });
+}
+
+// Mescla API + arquivo (arquivo tem prioridade)
 async function obterEquipe() {
+    let daApi = [];
     try {
         const res = await fetch(`${API_URL}/equipe`);
-        if (!res.ok) throw new Error('API indisponível');
-        const dados = await res.json();
-        if (Array.isArray(dados) && dados.length > 0) {
-            const matriculasApi = new Set(dados.map(d => String(d.matricula)));
-            const fixosFaltantes = EQUIPE_FIXA.filter(f => !matriculasApi.has(String(f.matricula)));
-            return [...dados, ...fixosFaltantes];
+        if (res.ok) {
+            const dados = await res.json();
+            if (Array.isArray(dados) && dados.length > 0) daApi = dados;
         }
-    } catch (e) {
-        console.warn('Usando equipe fixa (API indisponível):', e.message);
-    }
-    return [...EQUIPE_FIXA];
+    } catch (e) { /* API offline — ignora */ }
+
+    const doArquivo = await carregarEquipeDoArquivo();
+    const matriculasArquivo = new Set(doArquivo.map(m => String(m.matricula)));
+    const extrasApi = daApi.filter(m => !matriculasArquivo.has(String(m.matricula)));
+    return [...doArquivo, ...extrasApi];
 }
 
 window.onload=function(){
+    // Pré-carrega equipe do arquivo em background
+    carregarEquipeDoArquivo().catch(()=>{});
+
 const nome=localStorage.getItem('usuario_nome');
 const perfil=localStorage.getItem('usuario_perfil');
 if(nome){
@@ -458,18 +605,9 @@ function abrirCriarOrdemManual(){
     mudarTela('tela-boas-vindas','tela-ordem-manual');
     const selectSolic = document.getElementById('man-solicitante');
     const selectExec = document.getElementById('man-executante');
+    selectSolic.innerHTML = '<option value="">Carregando...</option>';
+    selectExec.innerHTML = '<option value="">Carregando...</option>';
 
-    // Preenchimento imediato com equipe fixa
-    selectSolic.innerHTML = '<option value="">Selecione...</option>';
-    selectExec.innerHTML = '<option value="">Selecione...</option>';
-    EQUIPE_FIXA.forEach(p=>{
-        if(p.funcao.toLowerCase().includes('programador')) {
-            selectSolic.innerHTML += `<option value="${p.nome}">${p.nome}</option>`;
-        }
-        selectExec.innerHTML += `<option value="${p.nome}">${p.nome} (${p.funcao})</option>`;
-    });
-
-    // Depois atualiza com dados da API (mesclados)
     obterEquipe().then(equipe=>{
         selectSolic.innerHTML = '<option value="">Selecione...</option>';
         selectExec.innerHTML = '<option value="">Selecione...</option>';
@@ -749,10 +887,12 @@ const lista=document.getElementById('lista-equipe');
 lista.innerHTML='<p>Carregando...</p>';
 obterEquipe().then(equipe=>{
 lista.innerHTML='';
+if(equipe.length===0){
+    lista.innerHTML='<p style="color:#DC2626;">Nenhum membro encontrado. Verifique se <strong>equipe.xls</strong> (ou equipe.csv) está na raiz do site.</p>';
+    return;
+}
 equipe.forEach(p=>{
-const fixo = EQUIPE_FIXA.some(f => String(f.matricula) === String(p.matricula));
-const tagFixo = fixo ? ' <small style="color:#F26A21;">(fixo)</small>' : '';
-lista.innerHTML+=`<div class="ordem-card"><strong>${p.nome}</strong> - ${p.funcao}${tagFixo}<br><small>Matrícula: ${p.matricula}</small><br><button class="btn-edit" onclick="abrirEdicaoEquipe(${p.id}, '${p.nome}', '${p.funcao}', '${p.matricula}')">Editar</button></div>`;
+lista.innerHTML+=`<div class="ordem-card"><strong>${p.nome}</strong> - ${p.funcao}<br><small>Matrícula: ${p.matricula}</small><br><button class="btn-edit" onclick="abrirEdicaoEquipe(${p.id}, '${p.nome}', '${p.funcao}', '${p.matricula}')">Editar</button></div>`;
 });
 });
 }
@@ -768,11 +908,6 @@ else{alert('Erro: '+data.erro);}
 });
 }
 function abrirEdicaoEquipe(id, nome, funcao, matricula){
-    // Bloqueia edição de membros fixos (IDs >= 9001)
-    if (id >= 9001) {
-        alert('Este membro faz parte da equipe fixa do app e não pode ser editado aqui.\nEdite diretamente no código (const EQUIPE_FIXA).');
-        return;
-    }
     document.getElementById('edit-id').value = id;
     document.getElementById('edit-nome').value = nome;
     document.getElementById('edit-funcao').value = funcao;
