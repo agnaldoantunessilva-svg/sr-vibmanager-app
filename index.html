@@ -264,9 +264,14 @@ h2{color:var(--sr-azul-escuro);margin-bottom:15px;font-size:20px;}
 <div id="tela-cadastro-equipe" class="tela">
 <button class="btn btn-voltar" onclick="mudarTela('tela-cadastro-equipe','tela-boas-vindas')">← Voltar</button>
 <h2>Cadastro de Equipe</h2>
+<p style="background:#FFF3CD;border:1px solid #FACC15;padding:10px;border-radius:6px;font-size:12px;margin-bottom:15px;">
+    ⚠️ A equipe é carregada automaticamente de <strong>equipe.csv</strong> (colunas A=Matrícula, B=Nome, C=Cargo, D=Senha). 
+    O login local usa a senha da coluna D. Para alterar, edite o arquivo e clique em <strong>Recarregar</strong>.
+</p>
 <form onsubmit="salvarMembroEquipe(event)" style="background:#fff;padding:20px;border-radius:8px;margin-bottom:20px;">
 <div class="input-group"><label>Nome</label><input type="text" id="equipe-nome" required></div>
 <div class="input-group"><label>Matrícula (Login)</label><input type="text" id="equipe-matricula" required></div>
+<div class="input-group"><label>Senha</label><input type="text" id="equipe-senha" required></div>
 <div class="input-group"><label>Função</label>
     <select id="equipe-funcao">
         <option value="Mecânico">Mecânico</option>
@@ -276,6 +281,7 @@ h2{color:var(--sr-azul-escuro);margin-bottom:15px;font-size:20px;}
         <option value="Programador">Programador</option>
         <option value="Coordenador">Coordenador</option>
         <option value="Coordenador de PCM">Coordenador de PCM</option>
+        <option value="Coordenador PCM">Coordenador PCM</option>
         <option value="Engenheiro">Engenheiro</option>
         <option value="Gerente">Gerente</option>
         <option value="Diretor">Diretor</option>
@@ -288,7 +294,7 @@ h2{color:var(--sr-azul-escuro);margin-bottom:15px;font-size:20px;}
 </form>
 <h3>Equipe Cadastrada:</h3>
 <div style="margin-bottom:15px;">
-    <button class="btn btn-secundario" style="font-size:14px;padding:10px;" onclick="recarregarEquipeArquivo()">🔄 Recarregar equipe.xls</button>
+    <button class="btn btn-secundario" style="font-size:14px;padding:10px;" onclick="recarregarEquipeArquivo()">🔄 Recarregar equipe.csv</button>
 </div>
 <div id="lista-equipe"></div>
 </div>
@@ -299,6 +305,7 @@ h2{color:var(--sr-azul-escuro);margin-bottom:15px;font-size:20px;}
         <input type="hidden" id="edit-id">
         <div class="input-group"><label>Nome (Não editável)</label><input type="text" id="edit-nome" readonly></div>
         <div class="input-group"><label>Matrícula (Login)</label><input type="text" id="edit-matricula" required></div>
+        <div class="input-group"><label>Senha</label><input type="text" id="edit-senha" required></div>
         <div class="input-group"><label>Função</label>
             <select id="edit-funcao">
                 <option value="Mecânico">Mecânico</option>
@@ -308,6 +315,7 @@ h2{color:var(--sr-azul-escuro);margin-bottom:15px;font-size:20px;}
                 <option value="Programador">Programador</option>
                 <option value="Coordenador">Coordenador</option>
                 <option value="Coordenador de PCM">Coordenador de PCM</option>
+                <option value="Coordenador PCM">Coordenador PCM</option>
                 <option value="Engenheiro">Engenheiro</option>
                 <option value="Gerente">Gerente</option>
                 <option value="Diretor">Diretor</option>
@@ -363,32 +371,67 @@ const API_URL="https://sr-vibmanager-api.onrender.com";
 let idOrdemAtual = null;
 let criticidadeAtual = "";
 
-// ===== IMPORTAÇÃO AUTOMÁTICA DE EQUIPE (equipe.xls / equipe.csv) =====
+// ===== ADM FIXO (único usuário hardcoded) =====
+const ADM_FIXO = {
+    matricula: "adm",
+    senha: "adm",           // ← troque pela senha que quiser
+    nome: "Administrador",
+    perfil: "adm"
+};
+
+// ===== IMPORTAÇÃO AUTOMÁTICA DE EQUIPE (equipe.csv / equipe.xls) =====
 let EQUIPE_CACHE = [];
 let equipeCarregada = false;
 
-// Parser CSV simples (separador ; ou , e aspas opcionais)
+// Parser CSV robusto: ignora cabeçalho, linhas vazias, preserva zeros à esquerda
 function parseCSV(texto) {
-    const linhas = texto.split(/\r?\n/).filter(l => l.trim() !== '');
+    texto = texto.replace(/^\uFEFF/, ''); // remove BOM
+
+    const linhas = texto.split(/\r?\n/);
     if (linhas.length === 0) return [];
-    const sep = linhas[0].includes(';') ? ';' : ',';
+
+    const primeiraValida = linhas.find(l => l.trim() !== '');
+    if (!primeiraValida) return [];
+    const sep = primeiraValida.includes(';') ? ';' : ',';
+
     const resultado = [];
+    let cabecalhoIgnorado = false;
+
     for (let i = 0; i < linhas.length; i++) {
-        const cols = linhas[i].split(sep).map(c => c.replace(/^"|"$/g, '').trim());
-        if (i === 0 && isNaN(cols[0]) && !/^\d+$/.test(cols[0])) continue;
+        const linha = linhas[i];
+        if (linha.trim() === '') continue;
+
+        const cols = linha.split(sep).map(c => c.replace(/^"|"$/g, '').trim());
+        if (cols.every(c => c === '')) continue;
+
+        if (!cabecalhoIgnorado) {
+            const primeiraCol = (cols[0] || '').toLowerCase();
+            const segundaCol  = (cols[1] || '').toLowerCase();
+            if (primeiraCol.includes('matric') || segundaCol.includes('usu') || segundaCol.includes('nome')) {
+                cabecalhoIgnorado = true;
+                continue;
+            }
+            cabecalhoIgnorado = true;
+        }
+
         if (cols.length < 3) continue;
         if (!cols[1]) continue;
+
+        const matricula = String(cols[0]).trim();
+        if (!matricula) continue;
+
         resultado.push({
             id: 9000 + resultado.length + 1,
-            matricula: String(cols[0]).padStart(4, '0'),
+            matricula: matricula,
             nome: cols[1],
-            funcao: cols[2]
+            funcao: cols[2] || '',
+            senha: cols[3] || ''
         });
     }
     return resultado;
 }
 
-// Parser XLS binário (BIFF8) — extrai SST + LABELSST + NUMBER
+// Parser XLS binário (BIFF8) — SST + LABELSST + NUMBER
 function parseXLS(arrayBuffer) {
     const data = new Uint8Array(arrayBuffer);
     const view = new DataView(arrayBuffer);
@@ -402,10 +445,8 @@ function parseXLS(arrayBuffer) {
         const inicio = pos + 4;
         if (inicio + tam > data.length) break;
 
-        // SST — Shared String Table
-        if (tipo === 0x00FC) {
-            let p = inicio;
-            p += 4; // total
+        if (tipo === 0x00FC) { // SST
+            let p = inicio + 4;
             const unique = view.getUint32(p, true); p += 4;
             for (let i = 0; i < unique && p < inicio + tam; i++) {
                 const cch = view.getUint16(p, true); p += 2;
@@ -423,16 +464,14 @@ function parseXLS(arrayBuffer) {
             }
         }
 
-        // LABELSST — célula de texto
-        if (tipo === 0x00FD) {
+        if (tipo === 0x00FD) { // LABELSST
             const row = view.getUint16(inicio, true);
             const col = view.getUint16(inicio + 2, true);
             const sstIdx = view.getUint32(inicio + 6, true);
             cellRefs.push({ row, col, sstIdx });
         }
 
-        // NUMBER — célula numérica
-        if (tipo === 0x0203) {
+        if (tipo === 0x0203) { // NUMBER
             const row = view.getUint16(inicio, true);
             const col = view.getUint16(inicio + 2, true);
             const num = view.getFloat64(inicio + 6, true);
@@ -453,22 +492,24 @@ function parseXLS(arrayBuffer) {
     const linhas = Object.keys(porLinha).map(Number).sort((a, b) => a - b);
     linhas.forEach((row, idx) => {
         const cols = porLinha[row];
-        const mat = cols[0] !== undefined ? String(cols[0]).replace(/\.0$/, '').padStart(4, '0') : '';
+        const mat = cols[0] !== undefined ? String(cols[0]).replace(/\.0$/, '') : '';
         const nome = cols[1] !== undefined ? String(cols[1]).trim() : '';
         const cargo = cols[2] !== undefined ? String(cols[2]).trim() : '';
+        const senha = cols[3] !== undefined ? String(cols[3]).trim() : '';
         if (!nome) return;
+        if (!mat) return;
         if (idx === 0 && isNaN(mat.replace(/^0+/, '')) && !/^\d+$/.test(mat)) return;
         resultado.push({
             id: 9000 + resultado.length + 1,
             matricula: mat,
             nome: nome,
-            funcao: cargo
+            funcao: cargo,
+            senha: senha
         });
     });
     return resultado;
 }
 
-// Carrega equipe do arquivo equipe.csv / equipe.xls
 async function carregarEquipeDoArquivo() {
     if (equipeCarregada && EQUIPE_CACHE.length > 0) return EQUIPE_CACHE;
 
@@ -502,7 +543,6 @@ async function carregarEquipeDoArquivo() {
     return [];
 }
 
-// Recarrega forçando nova leitura do arquivo
 function recarregarEquipeArquivo(){
     equipeCarregada = false;
     EQUIPE_CACHE = [];
@@ -513,7 +553,6 @@ function recarregarEquipeArquivo(){
     });
 }
 
-// Mescla API + arquivo (arquivo tem prioridade)
 async function obterEquipe() {
     let daApi = [];
     try {
@@ -522,7 +561,7 @@ async function obterEquipe() {
             const dados = await res.json();
             if (Array.isArray(dados) && dados.length > 0) daApi = dados;
         }
-    } catch (e) { /* API offline — ignora */ }
+    } catch (e) { /* API offline */ }
 
     const doArquivo = await carregarEquipeDoArquivo();
     const matriculasArquivo = new Set(doArquivo.map(m => String(m.matricula)));
@@ -530,8 +569,19 @@ async function obterEquipe() {
     return [...doArquivo, ...extrasApi];
 }
 
+function mapearPerfil(funcao) {
+    const f = (funcao || '').toLowerCase();
+    if (f.includes('coordenador de pcm') || f.includes('coordenador pcm')) return 'coordenador de pcm';
+    if (f.includes('coordenador'))  return 'coordenador';
+    if (f.includes('programador') || f === 'pcm') return 'programador';
+    if (f.includes('analista'))     return 'analista';
+    if (f.includes('supervisor'))   return 'supervisor';
+    if (f.includes('mecânico') || f.includes('mecanico')) return 'mecanico';
+    if (f.includes('eletrônico') || f.includes('eletronico')) return 'eletronico';
+    return 'mecanico';
+}
+
 window.onload=function(){
-    // Pré-carrega equipe do arquivo em background
     carregarEquipeDoArquivo().catch(()=>{});
 
 const nome=localStorage.getItem('usuario_nome');
@@ -548,9 +598,9 @@ if(nome){
         document.getElementById('menu-adm').style.display='block';
     } else if(perfil==='programador' || perfil==='pcm'){
         document.getElementById('menu-pcm').style.display='block';
-    } else if(perfil==='coordenador de pcm'){
+    } else if(perfil==='coordenador de pcm' || perfil==='coordenador'){
         document.getElementById('menu-coordenador').style.display='block';
-    } else if(perfil==='analista de preditiva' || perfil==='analista' || perfil==='analista de vibração'){
+    } else if(perfil==='analista' || perfil==='analista de preditiva' || perfil==='analista de vibração'){
         document.getElementById('menu-analista').style.display='block';
     } else {
         document.getElementById('menu-mecanico').style.display='block';
@@ -558,17 +608,58 @@ if(nome){
     mudarTela('tela-splash','tela-boas-vindas');
 }else{setTimeout(()=>mudarTela('tela-splash','tela-login'),2000);}
 };
-function fazerLogin(event){
-event.preventDefault();
-const formData=new FormData();
-formData.append("matricula",document.getElementById('matricula').value);
-formData.append("senha",document.getElementById('senha').value);
-fetch(`${API_URL}/login`,{method:'POST',body:formData}).then(res=>res.ok?res.json():Promise.reject()).then(data=>{
-localStorage.setItem('usuario_nome',data.nome);
-localStorage.setItem('usuario_perfil',data.perfil);
-location.reload();
-}).catch(()=>alert('Login ou senha incorretos!'));
+
+async function fazerLogin(event){
+    event.preventDefault();
+    const matricula = document.getElementById('matricula').value.trim();
+    const senha = document.getElementById('senha').value;
+
+    // 1) ADM FIXO
+    if (matricula.toLowerCase() === ADM_FIXO.matricula.toLowerCase() && senha === ADM_FIXO.senha) {
+        localStorage.setItem('usuario_nome', ADM_FIXO.nome);
+        localStorage.setItem('usuario_perfil', ADM_FIXO.perfil);
+        location.reload();
+        return;
+    }
+
+    // 2) API
+    try {
+        const formData = new FormData();
+        formData.append("matricula", matricula);
+        formData.append("senha", senha);
+        const res = await fetch(`${API_URL}/login`, { method:'POST', body: formData });
+        if (res.ok) {
+            const data = await res.json();
+            localStorage.setItem('usuario_nome', data.nome);
+            localStorage.setItem('usuario_perfil', data.perfil);
+            location.reload();
+            return;
+        }
+    } catch (e) { /* API offline */ }
+
+    // 3) CSV local (senha da coluna D)
+    const equipe = await carregarEquipeDoArquivo();
+    const normaliza = s => String(s).replace(/^0+/, '') || '0';
+    const membro = equipe.find(m => normaliza(m.matricula) === normaliza(matricula));
+
+    if (!membro) {
+        alert('Matrícula não encontrada.');
+        return;
+    }
+    if (!membro.senha) {
+        alert('Este membro não possui senha cadastrada na coluna D do equipe.csv.');
+        return;
+    }
+    if (membro.senha !== senha) {
+        alert('Senha incorreta!');
+        return;
+    }
+
+    localStorage.setItem('usuario_nome', membro.nome);
+    localStorage.setItem('usuario_perfil', mapearPerfil(membro.funcao));
+    location.reload();
 }
+
 function logout(){localStorage.clear();location.reload();}
 
 // FUNÇÕES DO DASHBOARD
@@ -888,11 +979,11 @@ lista.innerHTML='<p>Carregando...</p>';
 obterEquipe().then(equipe=>{
 lista.innerHTML='';
 if(equipe.length===0){
-    lista.innerHTML='<p style="color:#DC2626;">Nenhum membro encontrado. Verifique se <strong>equipe.xls</strong> (ou equipe.csv) está na raiz do site.</p>';
+    lista.innerHTML='<p style="color:#DC2626;">Nenhum membro encontrado. Verifique se <strong>equipe.csv</strong> (ou equipe.xls) está na raiz do site.</p>';
     return;
 }
 equipe.forEach(p=>{
-lista.innerHTML+=`<div class="ordem-card"><strong>${p.nome}</strong> - ${p.funcao}<br><small>Matrícula: ${p.matricula}</small><br><button class="btn-edit" onclick="abrirEdicaoEquipe(${p.id}, '${p.nome}', '${p.funcao}', '${p.matricula}')">Editar</button></div>`;
+lista.innerHTML+=`<div class="ordem-card"><strong>${p.nome}</strong> - ${p.funcao}<br><small>Matrícula: ${p.matricula}</small><br><button class="btn-edit" onclick="abrirEdicaoEquipe(${p.id}, '${p.nome}', '${p.funcao}', '${p.matricula}', '${p.senha||''}')">Editar</button></div>`;
 });
 });
 }
@@ -902,16 +993,18 @@ const formData=new FormData();
 formData.append("nome",document.getElementById('equipe-nome').value);
 formData.append("funcao",document.getElementById('equipe-funcao').value);
 formData.append("matricula",document.getElementById('equipe-matricula').value);
+formData.append("senha",document.getElementById('equipe-senha').value);
 fetch(`${API_URL}/cadastrar_equipe`,{method:'POST',body:formData}).then(res=>res.json()).then(data=>{
-if(data.sucesso){alert('Membro cadastrado!');document.getElementById('equipe-nome').value='';document.getElementById('equipe-matricula').value='';carregarEquipe();}
+if(data.sucesso){alert('Membro cadastrado!');document.getElementById('equipe-nome').value='';document.getElementById('equipe-matricula').value='';document.getElementById('equipe-senha').value='';carregarEquipe();}
 else{alert('Erro: '+data.erro);}
 });
 }
-function abrirEdicaoEquipe(id, nome, funcao, matricula){
+function abrirEdicaoEquipe(id, nome, funcao, matricula, senha){
     document.getElementById('edit-id').value = id;
     document.getElementById('edit-nome').value = nome;
     document.getElementById('edit-funcao').value = funcao;
     document.getElementById('edit-matricula').value = matricula;
+    document.getElementById('edit-senha').value = senha || '';
     mudarTela('tela-cadastro-equipe','tela-editar-equipe');
 }
 function salvarEdicaoEquipe(event){
@@ -920,6 +1013,7 @@ function salvarEdicaoEquipe(event){
     formData.append("id", document.getElementById('edit-id').value);
     formData.append("funcao", document.getElementById('edit-funcao').value);
     formData.append("matricula", document.getElementById('edit-matricula').value);
+    formData.append("senha", document.getElementById('edit-senha').value);
     fetch(`${API_URL}/editar_equipe`, {method:'POST', body:formData}).then(res=>res.json()).then(data=>{
         if(data.sucesso){ alert('Membro atualizado com sucesso!'); mudarTela('tela-editar-equipe','tela-cadastro-equipe'); carregarEquipe(); }
         else { alert('Erro: ' + data.erro); }
