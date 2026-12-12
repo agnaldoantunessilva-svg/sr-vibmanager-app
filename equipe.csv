@@ -1,13 +1,13 @@
-Matricula;Usuário;Cargo
-00001;Ricardo;Programador
-00002;William;Mecânico
-00003;Rebelo;Eletrônico
-00004;Bruno;Supervisor
-00005;Fábio;Coordenador
-00006;Cleyton;Terceiro
-00007;Adelque;Coordenador PCM
-04770;Agnaldo;Analista de Preditiva
-;;
-;;
-;;
-;;
+Matricula;Usuário;Cargo;senha
+00001;Ricardo;Programador;1234
+00002;William;Mecânico;1234
+00003;Rebelo;Eletrônico;1234
+00004;Bruno;Supervisor;1234
+00005;Fábio;Coordenador;1234
+00006;Cleyton;Terceiro;1234
+00007;Adelque;Coordenador PCM;1234
+04770;Agnaldo;Analista de Preditiva;1234
+;;;
+;;;
+;;;
+;;;
